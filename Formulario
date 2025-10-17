@@ -1,13 +1,13 @@
 /****************************************************
  * NORMALIZACIÓN — Formulario directo a FCP (insertar arriba)
  * - Usa SOLO la hoja "FCP" (ya existente con datos).
- * - Al enviar: inserta una nueva fila en la posición 2 (arriba disponible).
+ * - Al enviar: usa la fila vacía más cercana al tope (insertando si es necesario).
  * - Calcula "Plazo de Regularización" por Estado (PC/NC/R/FC).
  * - Si existe la columna "FECHA DE INGRESO", la rellena con timestamp.
  ****************************************************/
 
 /** Campos visibles en el formulario (deben existir como columnas en FCP) */
-const FORM_FIELDS = [
+var FORM_FIELDS = [
   'MES','TRASPASADO POR','KAM','RUT CLIENTE','CLIENTE','RUT DEUDOR','NOMBRE DEUDOR',
   'ID','FOLIO','FECHA DE VENCIMIENTO','MONTO','Estado (PC-NC-R)',
   'Comentario cobranza','Plazo de Regularización','FECHA A PUBLICAR',
@@ -15,10 +15,10 @@ const FORM_FIELDS = [
 ];
 
 /** Estados válidos */
-const ESTADOS = ['PC','NC','R','FC'];
+var ESTADOS = ['PC','NC','R','FC'];
 
 /** Hoja destino */
-const SHEET_FCP = 'FCP';
+var SHEET_FCP = 'FCP';
 
 /** Regla de plazo por estado */
 function calcPlazoByEstado_(estado) {
@@ -27,21 +27,24 @@ function calcPlazoByEstado_(estado) {
   return '';
 }
 
-/** Envía el formulario → inserta fila 2 en FCP, mapea por nombre de columna */
+/** Envía el formulario → rellena la fila superior disponible en FCP */
 function enviarDesdeUI_(form) {
   try {
-    const ss  = SpreadsheetApp.getActive();
-    const sh  = ss.getSheetByName(SHEET_FCP);
+    var ss  = SpreadsheetApp.getActive();
+    var sh  = ss.getSheetByName(SHEET_FCP);
     if (!sh) throw new Error('No existe la hoja "FCP".');
 
-    const lastCol = sh.getLastColumn();
+    var lastCol = sh.getLastColumn();
     if (lastCol < 1) throw new Error('La hoja "FCP" no tiene cabecera.');
 
     // Leer encabezados reales de FCP (fila 1)
-    const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || '').trim());
+    var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+    for (var i = 0; i < headers.length; i++) {
+      headers[i] = String(headers[i] || '').trim();
+    }
 
     // Normalizar y completar datos del form
-    const estado = String(form['Estado (PC-NC-R)'] || '').trim();
+    var estado = String(form['Estado (PC-NC-R)'] || '').trim();
     if (ESTADOS.indexOf(estado) === -1) {
       throw new Error('El campo "Estado (PC-NC-R)" debe ser PC, NC, R o FC.');
     }
@@ -49,35 +52,45 @@ function enviarDesdeUI_(form) {
     form['Plazo de Regularización'] = calcPlazoByEstado_(estado);
 
     // Si existe la columna FECHA DE INGRESO, setear timestamp
-    const colFechaIng = headers.indexOf('FECHA DE INGRESO');
+    var colFechaIng = headers.indexOf('FECHA DE INGRESO');
     if (colFechaIng !== -1) {
       form['FECHA DE INGRESO'] = new Date();
     }
 
     // Construir la fila de salida respetando el orden REAL de FCP
-    const outRow = new Array(headers.length).fill('');
-    headers.forEach((h, i) => {
-      if (h in form) outRow[i] = form[h];
-    });
+    var outRow = new Array(headers.length);
+    for (var j = 0; j < headers.length; j++) {
+      var header = headers[j];
+      if (Object.prototype.hasOwnProperty.call(form, header)) {
+        outRow[j] = form[header];
+      } else {
+        outRow[j] = '';
+      }
+    }
 
-    // Insertar en la "de más arriba disponible": crear nueva fila 2
-    sh.insertRowsAfter(1, 1);
-    sh.getRange(2, 1, 1, headers.length).setValues([outRow]);
+    // Buscar la fila libre más cercana al tope (desde la fila 2)
+    var targetRow = findTopEmptyRow_(sh, headers.length);
+    if (targetRow === null) {
+      sh.insertRowsAfter(1, 1);
+      targetRow = 2;
+    }
+
+    sh.getRange(targetRow, 1, 1, headers.length).setValues([outRow]);
 
     // Formatear fecha de ingreso si aplica
     if (colFechaIng !== -1) {
-      sh.getRange(2, colFechaIng + 1).setNumberFormat('yyyy-mm-dd hh:mm');
+      sh.getRange(targetRow, colFechaIng + 1).setNumberFormat('yyyy-mm-dd hh:mm');
     }
 
     // Formatos básicos recomendados (si existen esas columnas)
-    const colVenc   = headers.indexOf('FECHA DE VENCIMIENTO');
-    const colFAPub  = headers.indexOf('FECHA A PUBLICAR');
-    const colFPubl  = headers.indexOf('FECHA DE PUBLICACIÓN');
-    const colMonto  = headers.indexOf('MONTO');
-    if (colVenc !== -1)  sh.getRange(2, colVenc + 1).setNumberFormat('yyyy-mm-dd');
-    if (colFAPub !== -1) sh.getRange(2, colFAPub + 1).setNumberFormat('yyyy-mm-dd');
-    if (colFPubl !== -1) sh.getRange(2, colFPubl + 1).setNumberFormat('yyyy-mm-dd');
-    if (colMonto !== -1) sh.getRange(2, colMonto + 1).setNumberFormat('#,##0.00');
+    var colVenc   = headers.indexOf('FECHA DE VENCIMIENTO');
+    var colFAPub  = headers.indexOf('FECHA A PUBLICAR');
+    var colFPubl  = headers.indexOf('FECHA DE PUBLICACIÓN');
+    var colMonto  = headers.indexOf('MONTO');
+    if (colVenc !== -1)  sh.getRange(targetRow, colVenc + 1).setNumberFormat('yyyy-mm-dd');
+    if (colFAPub !== -1) sh.getRange(targetRow, colFAPub + 1).setNumberFormat('yyyy-mm-dd');
+    if (colFPubl !== -1) sh.getRange(targetRow, colFPubl + 1).setNumberFormat('yyyy-mm-dd');
+    if (colMonto !== -1) sh.getRange(targetRow, colMonto + 1).setNumberFormat('#,##0.00');
 
     return 'OK';
   } catch (err) {
@@ -85,9 +98,30 @@ function enviarDesdeUI_(form) {
   }
 }
 
+/** Devuelve la primera fila vacía (a partir de la fila 2) o null si no existe */
+function findTopEmptyRow_(sheet, width) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+
+  var data = sheet.getRange(2, 1, lastRow - 1, width).getValues();
+  for (var r = 0; r < data.length; r++) {
+    var row = data[r];
+    var isEmpty = true;
+    for (var c = 0; c < row.length; c++) {
+      var cell = row[c];
+      if (!(cell === '' || cell === null || (typeof cell === 'string' && cell.trim() === ''))) {
+        isEmpty = false;
+        break;
+      }
+    }
+    if (isEmpty) return 2 + r;
+  }
+  return null;
+}
+
 /** Abre el sidebar con el formulario */
 function openFormularioFCP_() {
-  const html = HtmlService.createHtmlOutput(formularioFCP_HTML_())
+  var html = HtmlService.createHtmlOutput(formularioFCP_HTML_())
     .setTitle('Entrada FCP')
     .setWidth(420);
   SpreadsheetApp.getUi().showSidebar(html);
@@ -95,8 +129,8 @@ function openFormularioFCP_() {
 
 /** HTML del formulario (simple y estable) */
 function formularioFCP_HTML_() {
-  const camposJSON = JSON.stringify(FORM_FIELDS);
-  const estadosJSON = JSON.stringify(ESTADOS);
+  var camposJSON = JSON.stringify(FORM_FIELDS);
+  var estadosJSON = JSON.stringify(ESTADOS);
   return [
     '<!doctype html>',
     '<html>',
@@ -167,7 +201,7 @@ function formularioFCP_HTML_() {
     '  google.script.run',
     '    .withSuccessHandler(function(resp){',
     '      if (resp && resp.indexOf && resp.indexOf("ERROR: ")===0) { alert(resp); return; }',
-    '      alert("Enviado arriba en FCP (fila 2).");',
+    '      alert("Enviado en la hoja FCP.");',
     '      ev.target.reset(); updatePlazo();',
     '    })',
     '    .withFailureHandler(function(err){ alert("Error al enviar: " + err); })',
@@ -189,7 +223,7 @@ function campoNumero(nombre){ return '<div class="row"><label>'+nombre+'</label>
 
 /** Menú y apertura automática del sidebar */
 function onOpen() {
-  const ui = SpreadsheetApp.getUi();
+  var ui = SpreadsheetApp.getUi();
   ui.createMenu('Normalización')
     .addItem('Formulario (sidebar)', 'openFormularioFCP_')
     .addToUi();
