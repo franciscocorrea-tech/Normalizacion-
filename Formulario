@@ -1,0 +1,198 @@
+/****************************************************
+ * NORMALIZACIÓN — Formulario directo a FCP (insertar arriba)
+ * - Usa SOLO la hoja "FCP" (ya existente con datos).
+ * - Al enviar: inserta una nueva fila en la posición 2 (arriba disponible).
+ * - Calcula "Plazo de Regularización" por Estado (PC/NC/R/FC).
+ * - Si existe la columna "FECHA DE INGRESO", la rellena con timestamp.
+ ****************************************************/
+
+/** Campos visibles en el formulario (deben existir como columnas en FCP) */
+const FORM_FIELDS = [
+  'MES','TRASPASADO POR','KAM','RUT CLIENTE','CLIENTE','RUT DEUDOR','NOMBRE DEUDOR',
+  'ID','FOLIO','FECHA DE VENCIMIENTO','MONTO','Estado (PC-NC-R)',
+  'Comentario cobranza','Plazo de Regularización','FECHA A PUBLICAR',
+  'FECHA DE PUBLICACIÓN','COMENTARIO ALE'
+];
+
+/** Estados válidos */
+const ESTADOS = ['PC','NC','R','FC'];
+
+/** Hoja destino */
+const SHEET_FCP = 'FCP';
+
+/** Regla de plazo por estado */
+function calcPlazoByEstado_(estado) {
+  if (estado === 'R') return '3 días corridos';
+  if (['NC','PC','FC'].indexOf(estado) !== -1) return '48 horas de corrido';
+  return '';
+}
+
+/** Envía el formulario → inserta fila 2 en FCP, mapea por nombre de columna */
+function enviarDesdeUI_(form) {
+  try {
+    const ss  = SpreadsheetApp.getActive();
+    const sh  = ss.getSheetByName(SHEET_FCP);
+    if (!sh) throw new Error('No existe la hoja "FCP".');
+
+    const lastCol = sh.getLastColumn();
+    if (lastCol < 1) throw new Error('La hoja "FCP" no tiene cabecera.');
+
+    // Leer encabezados reales de FCP (fila 1)
+    const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || '').trim());
+
+    // Normalizar y completar datos del form
+    const estado = String(form['Estado (PC-NC-R)'] || '').trim();
+    if (ESTADOS.indexOf(estado) === -1) {
+      throw new Error('El campo "Estado (PC-NC-R)" debe ser PC, NC, R o FC.');
+    }
+    // Recalcular Plazo en servidor (seguridad)
+    form['Plazo de Regularización'] = calcPlazoByEstado_(estado);
+
+    // Si existe la columna FECHA DE INGRESO, setear timestamp
+    const colFechaIng = headers.indexOf('FECHA DE INGRESO');
+    if (colFechaIng !== -1) {
+      form['FECHA DE INGRESO'] = new Date();
+    }
+
+    // Construir la fila de salida respetando el orden REAL de FCP
+    const outRow = new Array(headers.length).fill('');
+    headers.forEach((h, i) => {
+      if (h in form) outRow[i] = form[h];
+    });
+
+    // Insertar en la "de más arriba disponible": crear nueva fila 2
+    sh.insertRowsAfter(1, 1);
+    sh.getRange(2, 1, 1, headers.length).setValues([outRow]);
+
+    // Formatear fecha de ingreso si aplica
+    if (colFechaIng !== -1) {
+      sh.getRange(2, colFechaIng + 1).setNumberFormat('yyyy-mm-dd hh:mm');
+    }
+
+    // Formatos básicos recomendados (si existen esas columnas)
+    const colVenc   = headers.indexOf('FECHA DE VENCIMIENTO');
+    const colFAPub  = headers.indexOf('FECHA A PUBLICAR');
+    const colFPubl  = headers.indexOf('FECHA DE PUBLICACIÓN');
+    const colMonto  = headers.indexOf('MONTO');
+    if (colVenc !== -1)  sh.getRange(2, colVenc + 1).setNumberFormat('yyyy-mm-dd');
+    if (colFAPub !== -1) sh.getRange(2, colFAPub + 1).setNumberFormat('yyyy-mm-dd');
+    if (colFPubl !== -1) sh.getRange(2, colFPubl + 1).setNumberFormat('yyyy-mm-dd');
+    if (colMonto !== -1) sh.getRange(2, colMonto + 1).setNumberFormat('#,##0.00');
+
+    return 'OK';
+  } catch (err) {
+    return 'ERROR: ' + (err && err.message ? err.message : String(err));
+  }
+}
+
+/** Abre el sidebar con el formulario */
+function openFormularioFCP_() {
+  const html = HtmlService.createHtmlOutput(formularioFCP_HTML_())
+    .setTitle('Entrada FCP')
+    .setWidth(420);
+  SpreadsheetApp.getUi().showSidebar(html);
+}
+
+/** HTML del formulario (simple y estable) */
+function formularioFCP_HTML_() {
+  const camposJSON = JSON.stringify(FORM_FIELDS);
+  const estadosJSON = JSON.stringify(ESTADOS);
+  return [
+    '<!doctype html>',
+    '<html>',
+    '<head>',
+    '<meta charset="utf-8" />',
+    '<style>',
+    'body{font-family:Arial,Helvetica,sans-serif;margin:16px}',
+    'h2{margin:0 0 12px}',
+    '.row{margin-bottom:8px}',
+    'label{display:block;font-size:12px;margin-bottom:4px}',
+    'input,select,textarea{width:100%;padding:6px;box-sizing:border-box}',
+    '.grid{display:grid;gap:8px;grid-template-columns:1fr 1fr}',
+    '.actions{margin-top:12px;display:flex;gap:8px}',
+    'small{color:#666}',
+    '</style>',
+    '</head>',
+    '<body>',
+    '<h2>Entrada FCP</h2>',
+    '<form id="frm">',
+    '<div class="grid">',
+      campo('MES'),
+      campo('TRASPASADO POR'),
+      campo('KAM'),
+      campo('RUT CLIENTE'),
+      campo('CLIENTE'),
+      campo('RUT DEUDOR'),
+      campo('NOMBRE DEUDOR'),
+      campo('ID'),
+      campo('FOLIO'),
+      campoFecha('FECHA DE VENCIMIENTO'),
+      campoNumero('MONTO'),
+      '<div class="row"><label>Estado (PC-NC-R)</label><select name="Estado (PC-NC-R)" id="estado"></select></div>',
+      '<div class="row" style="grid-column:span 2"><label>Comentario cobranza</label><textarea name="Comentario cobranza" rows="2"></textarea></div>',
+      '<div class="row"><label>Plazo de Regularización <small>(auto)</small></label><input name="Plazo de Regularización" id="plazo" readonly></div>',
+      campoFecha('FECHA A PUBLICAR'),
+      campoFecha('FECHA DE PUBLICACIÓN'),
+      '<div class="row" style="grid-column:span 2"><label>COMENTARIO ALE</label><textarea name="COMENTARIO ALE" rows="2"></textarea></div>',
+    '</div>',
+    '<div class="actions">',
+      '<button type="submit">Enviar</button>',
+      '<button type="button" id="limpiar">Limpiar</button>',
+    '</div>',
+    '</form>',
+    '<script>',
+    'var CAMPOS = ', camposJSON, ';',
+    'var ESTADOS = ', estadosJSON, ';',
+    '// Poblar lista de estados',
+    'var sel = document.getElementById("estado");',
+    'ESTADOS.forEach(function(e){ var o=document.createElement("option"); o.value=e; o.textContent=e; sel.appendChild(o); });',
+    'function calcPlazo(estado){',
+    '  if (estado==="R") return "3 días corridos";',
+    '  if (["NC","PC","FC"].indexOf(estado)!==-1) return "48 horas de corrido";',
+    '  return "";',
+    '}',
+    'function updatePlazo(){',
+    '  var estado = sel.value || "";',
+    '  document.getElementById("plazo").value = calcPlazo(estado);',
+    '}',
+    'sel.addEventListener("change", updatePlazo);',
+    'updatePlazo();',
+    'document.getElementById("frm").addEventListener("submit", function(ev){',
+    '  ev.preventDefault();',
+    '  var fd = new FormData(ev.target);',
+    '  var data = {};',
+    '  CAMPOS.forEach(function(h){ data[h] = fd.get(h) || ""; });',
+    '  // Calcular en cliente (server recalcula igual)',
+    '  data["Plazo de Regularización"] = calcPlazo(fd.get("Estado (PC-NC-R)"));',
+    '  google.script.run',
+    '    .withSuccessHandler(function(resp){',
+    '      if (resp && resp.indexOf && resp.indexOf("ERROR: ")===0) { alert(resp); return; }',
+    '      alert("Enviado arriba en FCP (fila 2).");',
+    '      ev.target.reset(); updatePlazo();',
+    '    })',
+    '    .withFailureHandler(function(err){ alert("Error al enviar: " + err); })',
+    '    .enviarDesdeUI_(data);',
+    '});',
+    'document.getElementById("limpiar").addEventListener("click", function(){',
+    '  document.getElementById("frm").reset(); updatePlazo();',
+    '});',
+    '</script>',
+    '</body>',
+    '</html>'
+  ].join('\n');
+}
+
+/** Helpers para construir inputs */
+function campo(nombre){ return '<div class="row"><label>'+nombre+'</label><input name="'+nombre+'"></div>'; }
+function campoFecha(nombre){ return '<div class="row"><label>'+nombre+'</label><input type="date" name="'+nombre+'"></div>'; }
+function campoNumero(nombre){ return '<div class="row"><label>'+nombre+'</label><input type="number" step="0.01" name="'+nombre+'"></div>'; }
+
+/** Menú y apertura automática del sidebar */
+function onOpen() {
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu('Normalización')
+    .addItem('Formulario (sidebar)', 'openFormularioFCP_')
+    .addToUi();
+  // Abrir automáticamente (ignora error si falta autorización)
+  try { openFormularioFCP_(); } catch(e) {}
+}
